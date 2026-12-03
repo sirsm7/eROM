@@ -1,9 +1,9 @@
-import { deleteCacheByPrefix } from '../../idb-cache.js';
+import { deleteCacheByPrefix } from '../../../idb-cache.js';
 import {
   exportDatabaseJSON,
   importDatabaseJSON,
   renderMigrationStatus
-} from '../../migration.js';
+} from '../../../migration.js';
 import {
   $,
   toHHMM,

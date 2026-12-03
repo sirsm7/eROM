@@ -1,4 +1,4 @@
-import { deleteCacheByPrefix } from '../../idb-cache.js';
+import { deleteCacheByPrefix } from '../../../idb-cache.js';
 import {
   $,
   clearElementChildren,

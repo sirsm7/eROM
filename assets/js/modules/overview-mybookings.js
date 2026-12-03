@@ -2,7 +2,7 @@ import {
   getCacheEntry,
   setCache,
   deleteCacheByPrefix
-} from '../../idb-cache.js';
+} from '../../../idb-cache.js';
 import {
   $,
   pad2,
