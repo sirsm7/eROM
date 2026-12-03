@@ -3,6 +3,33 @@ import { clearAllCache } from './idb-cache.js';
 
 export const MIGRATION_APP_NAME = 'eROM@AG';
 export const MIGRATION_SCHEMA_VERSION = '2.0';
+const MIGRATION_CHUNK_SIZE = 300;
+
+async function verifyMigrationAdminAccess(adminEmail, sessionToken) {
+  if (typeof window !== 'undefined' && typeof window.verifySuperAdminServer === 'function') {
+    const serverAdmin = await window.verifySuperAdminServer();
+    if (serverAdmin && serverAdmin.ok) {
+      return {
+        ok: true,
+        email: String(serverAdmin.email || adminEmail || '').trim(),
+        token: String(serverAdmin.token || sessionToken || '').trim()
+      };
+    }
+  }
+
+  if (adminEmail && sessionToken) {
+    return {
+      ok: true,
+      email: adminEmail,
+      token: sessionToken
+    };
+  }
+
+  return {
+    ok: false,
+    error: 'Sesi pentadbir tidak sah atau tamat tempoh. Sila log masuk semula sebagai Pentadbir.'
+  };
+}
 
 export const MIGRATION_TABLE_ORDER = Object.freeze([
   'erom_users',
@@ -381,14 +408,17 @@ export async function exportDatabaseJSON(options = {}) {
   }
 
   const statusEl = options.statusEl || null;
-  const adminEmail = String(options.adminEmail || '').trim();
-  const sessionToken = String(options.sessionToken || '').trim();
+  const rawAdminEmail = String(options.adminEmail || '').trim();
+  const rawSessionToken = String(options.sessionToken || '').trim();
 
-  if (!adminEmail || !sessionToken) {
-    const msg = 'Sesi pentadbir tidak sah atau tamat tempoh. Sila log masuk semula sebagai Pentadbir.';
-    renderMigrationStatus(statusEl, { type: 'error', title: 'Akses Ditolak', message: msg });
-    return { ok: false, error: msg };
+  const authCheck = await verifyMigrationAdminAccess(rawAdminEmail, rawSessionToken);
+  if (!authCheck.ok) {
+    renderMigrationStatus(statusEl, { type: 'error', title: 'Akses Ditolak', message: authCheck.error });
+    return { ok: false, error: authCheck.error };
   }
+
+  const adminEmail = authCheck.email;
+  const sessionToken = authCheck.token;
 
   const controller = new AbortController();
   activeAbortController = controller;
@@ -495,14 +525,17 @@ export async function importDatabaseJSON(file, options = {}) {
   }
 
   const statusEl = options.statusEl || null;
-  const adminEmail = String(options.adminEmail || '').trim();
-  const sessionToken = String(options.sessionToken || '').trim();
+  const rawAdminEmail = String(options.adminEmail || '').trim();
+  const rawSessionToken = String(options.sessionToken || '').trim();
 
-  if (!adminEmail || !sessionToken) {
-    const msg = 'Sesi pentadbir tidak sah atau tamat tempoh. Sila log masuk semula sebagai Pentadbir.';
-    renderMigrationStatus(statusEl, { type: 'error', title: 'Akses Ditolak', message: msg });
-    return { ok: false, error: msg };
+  const authCheck = await verifyMigrationAdminAccess(rawAdminEmail, rawSessionToken);
+  if (!authCheck.ok) {
+    renderMigrationStatus(statusEl, { type: 'error', title: 'Akses Ditolak', message: authCheck.error });
+    return { ok: false, error: authCheck.error };
   }
+
+  const adminEmail = authCheck.email;
+  const sessionToken = authCheck.token;
 
   if (!file) {
     const msg = 'Sila pilih fail sandaran .json terlebih dahulu.';
@@ -559,35 +592,89 @@ export async function importDatabaseJSON(file, options = {}) {
     const targetSchema = getActiveSchema();
     const validatedData = validation.data;
 
-    renderMigrationStatus(statusEl, {
-      type: 'info',
-      title: `Memulihkan Data 1-to-1 ke Skema "${targetSchema}"...`,
-      message: 'Melaksanakan transaksi upsert atomik dan penyelarasan jujukan identiti melalui RPC pentadbir.'
-    });
-
-    const { data: rpcResponse, error: rpcError } = await client.rpc('fn_admin_import_database_v2', {
-      p_admin_email: adminEmail,
-      p_session_token: sessionToken,
-      p_tables: validatedData.tables
-    });
-    throwIfAborted(controller.signal);
-
-    if (rpcError) {
-      throw new Error(rpcError.message || 'Gagal melaksanakan RPC pemulihan pangkalan data.');
+    const emptyTablesTemplate = {};
+    for (let i = 0; i < validatedData.metadata.table_order.length; i++) {
+      const tbl = validatedData.metadata.table_order[i];
+      const tblBlock = validatedData.tables[tbl];
+      emptyTablesTemplate[tbl] = {
+        table_name: tblBlock.table_name,
+        primary_key: tblBlock.primary_key,
+        headers: [...tblBlock.headers],
+        rows: []
+      };
     }
 
-    if (!rpcResponse || !rpcResponse.ok) {
-      throw new Error((rpcResponse && rpcResponse.error) || 'Pelayan gagal memulihkan data JSON.');
-    }
-
-    const counts = isPlainObject(rpcResponse.counts) ? rpcResponse.counts : {};
     const summaryDetails = [];
 
     for (let i = 0; i < validatedData.metadata.table_order.length; i++) {
       const tableName = validatedData.metadata.table_order[i];
-      const fallbackCount = validatedData.tables[tableName].rows.length;
-      const restoredCount = typeof counts[tableName] === 'number' ? counts[tableName] : fallbackCount;
-      summaryDetails.push(`${targetSchema}.${tableName}: ${restoredCount} rekod berjaya dipulihkan`);
+      const tableBlock = validatedData.tables[tableName];
+      const allRows = tableBlock.rows;
+      const totalChunks = Math.max(1, Math.ceil(allRows.length / MIGRATION_CHUNK_SIZE));
+      let restoredTableCount = 0;
+
+      for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+        throwIfAborted(controller.signal);
+        const startOffset = chunkIdx * MIGRATION_CHUNK_SIZE;
+        const chunkRows = allRows.slice(startOffset, startOffset + MIGRATION_CHUNK_SIZE);
+
+        renderMigrationStatus(statusEl, {
+          type: 'info',
+          title: `Memulihkan Data 1-to-1 ke Skema "${targetSchema}"...`,
+          message: `Jadual ${tableName} (kelompok ${chunkIdx + 1}/${totalChunks}, ${chunkRows.length} rekod)...`
+        });
+
+        const chunkPayload = {
+          ...emptyTablesTemplate,
+          [tableName]: {
+            table_name: tableBlock.table_name,
+            primary_key: tableBlock.primary_key,
+            headers: [...tableBlock.headers],
+            rows: chunkRows
+          }
+        };
+
+        const { data: rpcResponse, error: rpcError } = await client.rpc('fn_admin_import_database_v2', {
+          p_admin_email: adminEmail,
+          p_session_token: sessionToken,
+          p_tables: chunkPayload
+        });
+        throwIfAborted(controller.signal);
+
+        if (rpcError) {
+          throw new Error(rpcError.message || `Gagal melaksanakan RPC pemulihan pada jadual "${tableName}".`);
+        }
+
+        if (!rpcResponse || !rpcResponse.ok) {
+          throw new Error((rpcResponse && rpcResponse.error) || `Pelayan gagal memulihkan jadual "${tableName}".`);
+        }
+
+        const counts = isPlainObject(rpcResponse.counts) ? rpcResponse.counts : {};
+        restoredTableCount += typeof counts[tableName] === 'number' ? counts[tableName] : chunkRows.length;
+      }
+
+      summaryDetails.push(`${targetSchema}.${tableName}: ${restoredTableCount} rekod berjaya dipulihkan`);
+    }
+
+    renderMigrationStatus(statusEl, {
+      type: 'info',
+      title: 'Menyelaraskan Jujukan Identiti Pangkalan Data...',
+      message: 'Mengemas kini nilai setval() bagi jujukan utama.'
+    });
+
+    const { data: seqResponse, error: seqError } = await client.rpc('fn_admin_reset_sequences_v2', {
+      p_admin_email: adminEmail,
+      p_session_token: sessionToken,
+      p_tables: validatedData.metadata.table_order
+    });
+    throwIfAborted(controller.signal);
+
+    if (seqError) {
+      throw new Error(seqError.message || 'Gagal menyelaraskan jujukan identiti pangkalan data.');
+    }
+
+    if (seqResponse && seqResponse.ok === false) {
+      throw new Error(seqResponse.error || 'Penyelarasan jujukan identiti pangkalan data ditolak.');
     }
 
     await clearAllCache();
@@ -623,3 +710,6 @@ export async function importDatabaseJSON(file, options = {}) {
     }
   }
 }
+
+export const exportBackupJson = exportDatabaseJSON;
+export const importBackupJson = importDatabaseJSON;

@@ -1,37 +1,153 @@
 import { getSupabaseClient, subscribeBookingsRealtime, teardownRealtime } from "../../realtime.js";
 import {
-  getCacheEntry,
-  setCache,
   deleteCacheByPrefix,
   clearExpiredCache
 } from "../../idb-cache.js";
+import { abortMigrationOperations } from "../../migration.js";
 import {
-  exportDatabaseJSON,
-  importDatabaseJSON,
-  abortMigrationOperations,
-  renderMigrationStatus
-} from "../../migration.js?v=20261113";
+  $,
+  formatMonthLabel,
+  createEl,
+  clearElementChildren,
+  modalAlert,
+  modalClose,
+  setUiLockGuard,
+  toastErr,
+  toastInfo,
+  toastOk
+} from "./modules/ui-modal.js";
+import {
+  state,
+  isAdminUser,
+  isDatabaseConnectionError,
+  initAuthSession,
+  restoreSession,
+  setupAuthStateListener,
+  showLoginModal,
+  showUserProfile
+} from "./modules/auth-session.js";
+import {
+  ROOM_OPTIONS,
+  CATEGORY_OPTIONS,
+  initBookingCalendar,
+  abortBookingCalendarOperations,
+  toggleCalendarHint,
+  toggleBookingForm,
+  resetBookingForm,
+  onRoomSelectChange,
+  refreshCalendar,
+  onGridClick,
+  setRangeMode,
+  onDateChange,
+  onRangeChange,
+  onBook
+} from "./modules/booking-calendar.js";
+import {
+  ov,
+  initOverviewAndMyBookings,
+  abortOverviewOperations,
+  loadOverview,
+  populateUserFilter,
+  switchOverviewView,
+  renderOvTable,
+  loadMyBookings
+} from "./modules/overview-mybookings.js";
+import {
+  adminState,
+  initAdminPanel,
+  abortAdminOperations,
+  adminAddUser,
+  loadAdminUserList,
+  loadAdminBookingList,
+  executeBulkCancel,
+  executeAdminSearch,
+  renderAdminSearchTable,
+  handleAdminExportJson,
+  handleAdminImportJson
+} from "./modules/admin-panel.js";
 
-const SHOW_PAST_DAYS = false;
-const LEGACY_BLOCKED_ADMIN_EMAIL = 'admin@moe.gov.my';
 const DB_CONNECT_TIMEOUT_MS = 8000;
 const MAINTENANCE_PRIMARY_MESSAGE = 'Sistem sedang diselenggara dan akan kembali beroperasi secepat mungkin. Semua aktiviti tempahan dan capaian pengguna disekat buat sementara waktu sehingga sambungan pangkalan data pulih.';
 
-const ROOM_OPTIONS = [
-  "PKG Melekek - Bilik Kuliah (25 orang)",
-  "PKG Melekek - Bilik Mesyuarat (25 orang)",
-  "PKG Masjid Tanah - Bilik Seri Cempaka (24 orang)",
-  "PKG Masjid Tanah - Bilik Seri Melur (18 orang)",
-  "PKG Masjid Tanah - Bilik Pendidikan Digital (12 orang)",
-  "Bilik Mesyuarat PPDAG di SK Alor Gajah 1 (40 orang)",
-  "Bilik Mesyuarat Utama PPDAG (73 orang)",
-  "Bilik Perbincangan PPDAG (15 orang)",
-  "Makmal Komputer PPDAG (31 orang)",
-  "Bilik Seminar PPDAG (22 orang)",
-  "Bilik Temuduga PPDAG (4 orang)",
-  "Bilik Runding Cara PPDAG (4 orang)",
-  "Kafeteria PPDAG (30 orang)"
-];
+let supaClient = null;
+let isBootstrapped = false;
+let isDropdownsInitialized = false;
+let isRetryingConnection = false;
+
+function registerModuleHooks() {
+  setUiLockGuard(() => state.isDatabaseUnavailable);
+
+  initAuthSession({
+    getClient: () => supaClient,
+    onDatabaseError: activateMaintenanceMode,
+    teardownRealtime,
+    switchTab,
+    onSessionAuthenticated: async () => {
+      populateUserFilter();
+      if (isAdminUser()) {
+        const tabAdmin = $('tabAdmin');
+        if (tabAdmin && tabAdmin.classList.contains('active')) {
+          loadAdminUserList();
+        }
+      }
+      toggleBookingForm(true);
+      loadMyBookings(false);
+      if (ov.view === 'table') {
+        clearElementChildren($('ovTableBody'));
+        renderOvTable();
+      }
+    },
+    onSessionCleared: async () => {
+      abortAdminOperations();
+      abortMigrationOperations();
+      adminState.bookings = [];
+      adminState.searchData = [];
+      ov.filterUser = '';
+      toggleBookingForm(false);
+      if (ov.view === 'table') {
+        clearElementChildren($('ovTableBody'));
+        renderOvTable();
+      }
+      if (supaClient && !state.isDatabaseUnavailable) {
+        setupRealtimeSubscription();
+      }
+    }
+  });
+
+  initBookingCalendar({
+    getClient: () => supaClient,
+    onDatabaseError: activateMaintenanceMode,
+    onBookingMutated: async () => {
+      loadOverview(false);
+      loadMyBookings(false);
+    }
+  });
+
+  initOverviewAndMyBookings({
+    getClient: () => supaClient,
+    onDatabaseError: activateMaintenanceMode,
+    onBookingMutated: async (affectedRoom) => {
+      if (state.room && (!affectedRoom || state.room === affectedRoom)) {
+        refreshCalendar(false);
+      }
+      const tabAdminSearch = $('tabAdminSearch');
+      if (tabAdminSearch && tabAdminSearch.classList.contains('active')) {
+        executeAdminSearch();
+      }
+    }
+  });
+
+  initAdminPanel({
+    getClient: () => supaClient,
+    onDatabaseError: activateMaintenanceMode,
+    onSyncAllViews: syncAllActiveViews,
+    onRefreshCalendar: async (affectedRoom) => {
+      if (state.room && (!affectedRoom || state.room === affectedRoom)) {
+        refreshCalendar(false);
+      }
+    }
+  });
+}
 
 const CATEGORY_OPTIONS = ["Mesyuarat / Taklimat", "Bengkel / Kursus", "Lain-Lain"];
 
@@ -712,18 +828,9 @@ function activateMaintenanceMode(detailReason = '') {
   state.isDatabaseUnavailable = true;
   modalClose();
 
-  if (adminSearchAbortController) {
-    adminSearchAbortController.abort();
-    adminSearchAbortController = null;
-  }
-  if (adminBookingListAbortController) {
-    adminBookingListAbortController.abort();
-    adminBookingListAbortController = null;
-  }
-  if (adminUserListAbortController) {
-    adminUserListAbortController.abort();
-    adminUserListAbortController = null;
-  }
+  abortAdminOperations();
+  abortBookingCalendarOperations();
+  abortOverviewOperations();
   abortMigrationOperations();
 
   if (supaClient) {
@@ -923,6 +1030,7 @@ async function bootstrap() {
   if (isBootstrapped) return;
   isBootstrapped = true;
 
+  registerModuleHooks();
   registerServiceWorker();
   ensureMaintenanceOverlay();
   setupUI();
@@ -955,34 +1063,6 @@ async function bootstrap() {
   await initializeAppData();
 }
 
-function setupAuthStateListener() {
-  if (!supaClient || !supaClient.auth || typeof supaClient.auth.onAuthStateChange !== 'function') {
-    return;
-  }
-  if (authStateSubscription && typeof authStateSubscription.unsubscribe === 'function') {
-    authStateSubscription.unsubscribe();
-    authStateSubscription = null;
-  }
-
-  const { data } = supaClient.auth.onAuthStateChange((event, session) => {
-    if (state.isDatabaseUnavailable) return;
-    if (session && session.user && !isLegacyBlockedEmail(session.user.email)) {
-      if (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN' || event === 'USER_UPDATED') {
-        state.user = buildSuperAdminProfile(session.user);
-        state.authMode = 'SUPABASE_AUTH';
-        state.sessionToken = session.access_token || null;
-        state.sessionExpiresAt = session.expires_at ? new Date(session.expires_at * 1000).toISOString() : null;
-        localStorage.setItem('erom_user', JSON.stringify(state.user));
-        if (state.sessionToken) localStorage.setItem('erom_session_token', state.sessionToken);
-        if (state.sessionExpiresAt) localStorage.setItem('erom_session_expires_at', state.sessionExpiresAt);
-      }
-    }
-  });
-
-  if (data && data.subscription) {
-    authStateSubscription = data.subscription;
-  }
-}
 
 async function syncAllActiveViews() {
   if (state.isDatabaseUnavailable) return;
@@ -1067,7 +1147,15 @@ function setupUI() {
   if (mainLoginBtn) mainLoginBtn.addEventListener('click', showLoginModal);
 
   const userProfileBadge = $('userProfileBadge');
-  if (userProfileBadge) userProfileBadge.addEventListener('click', showUserProfile);
+  if (userProfileBadge) {
+    userProfileBadge.addEventListener('click', showUserProfile);
+    userProfileBadge.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        showUserProfile();
+      }
+    });
+  }
 
   const tabTempahanBtn = $('tabTempahanBtn');
   if (tabTempahanBtn) tabTempahanBtn.addEventListener('click', () => switchTab('tempahan'));
