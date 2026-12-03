@@ -163,9 +163,17 @@ export async function getSupabaseClient() {
         throw new Error('Supabase configuration credentials missing');
       }
       const createClient = await resolveCreateClient();
+      const authStorage = (typeof window !== 'undefined' && window.sessionStorage)
+        ? window.sessionStorage
+        : undefined;
       supabaseClientInstance = createClient(url, key, {
         db: {
           schema
+        },
+        auth: {
+          storage: authStorage,
+          persistSession: true,
+          autoRefreshToken: true
         }
       });
       return supabaseClientInstance;

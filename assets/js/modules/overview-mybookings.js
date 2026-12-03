@@ -25,7 +25,8 @@ import {
 import {
   state,
   isAdminUser,
-  getSessionToken,
+  ensureValidSessionToken,
+  handleInvalidSessionError,
   isDatabaseConnectionError
 } from './auth-session.js';
 import { ROOM_OPTIONS } from './booking-calendar.js';
@@ -451,11 +452,20 @@ export async function cancelBooking(id) {
     }
     modalLoading('Membatalkan...');
     try {
+      const sessionCheck = await ensureValidSessionToken();
+      if (!sessionCheck.ok) {
+        modalClose();
+        if (!sessionCheck.isDbError) {
+          await modalAlert('Gagal', sessionCheck.error || 'Sesi tidak sah. Sila log masuk semula.');
+        }
+        return;
+      }
+
       const { data, error } = await client.rpc('fn_cancel_booking_secure_v2', {
         p_booking_id: id,
         p_email: state.user.email,
         p_reason: 'Dibatalkan oleh pengguna',
-        p_session_token: getSessionToken()
+        p_session_token: sessionCheck.token
       });
       modalClose();
 
@@ -475,7 +485,9 @@ export async function cancelBooking(id) {
         loadMyBookings(false);
         await overviewHooks.onBookingMutated();
       } else {
-        await modalAlert('Gagal', (data && data.error) || (error && error.message) || 'Ralat');
+        const errMsg = (data && data.error) || (error && error.message) || 'Ralat';
+        await handleInvalidSessionError(errMsg);
+        await modalAlert('Gagal', errMsg);
       }
     } catch (err) {
       modalClose();
@@ -549,6 +561,15 @@ export async function openUnifiedBookingEditModal(booking, titleText, recordId, 
 
   modalLoading('Menyimpan...');
   try {
+    const sessionCheck = await ensureValidSessionToken();
+    if (!sessionCheck.ok) {
+      modalClose();
+      if (!sessionCheck.isDbError) {
+        await modalAlert('Gagal', sessionCheck.error || 'Sesi tidak sah. Sila log masuk semula.');
+      }
+      return;
+    }
+
     const { data, error } = await client.rpc('fn_update_booking_secure_v2', {
       p_booking_id: recordId,
       p_email: state.user.email,
@@ -559,7 +580,7 @@ export async function openUnifiedBookingEditModal(booking, titleText, recordId, 
       p_note: form.n,
       p_sektor: booking.sektor,
       p_nama: booking.nama_penempah,
-      p_session_token: getSessionToken()
+      p_session_token: sessionCheck.token
     });
     modalClose();
 
@@ -579,7 +600,9 @@ export async function openUnifiedBookingEditModal(booking, titleText, recordId, 
         await onAfterUpdate();
       }
     } else {
-      await modalAlert('Ralat', (data && data.error) || (error && error.message) || 'Ralat tidak diketahui');
+      const errMsg = (data && data.error) || (error && error.message) || 'Ralat tidak diketahui';
+      await handleInvalidSessionError(errMsg);
+      await modalAlert('Ralat', errMsg);
     }
   } catch (err) {
     modalClose();

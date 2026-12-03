@@ -131,6 +131,76 @@ export function getSessionToken() {
   return state.sessionToken || readSessionStore('erom_session_token') || '';
 }
 
+export async function ensureValidSessionToken() {
+  if (state.isDatabaseUnavailable || !state.user) {
+    return { ok: false, error: 'Sila log masuk dahulu.' };
+  }
+
+  const client = authHooks.getClient();
+  if (!client) {
+    return { ok: false, error: 'Perkhidmatan pangkalan data tidak tersedia.' };
+  }
+
+  if (state.authMode === 'SUPABASE_AUTH') {
+    if (client.auth && typeof client.auth.getSession === 'function') {
+      try {
+        const { data, error } = await client.auth.getSession();
+        if (error) {
+          if (isDatabaseConnectionError(error)) {
+            authHooks.onDatabaseError(error.message);
+            return { ok: false, error: error.message, isDbError: true };
+          }
+          await onLogout(true);
+          return { ok: false, error: 'Sesi tidak sah. Sila log masuk semula.' };
+        }
+        const session = data && data.session;
+        if (!session || !session.access_token) {
+          await onLogout(true);
+          return { ok: false, error: 'Sesi tamat tempoh. Sila log masuk semula.' };
+        }
+        state.sessionToken = session.access_token;
+        writeSessionStore('erom_session_token', session.access_token);
+        if (session.expires_at) {
+          state.sessionExpiresAt = new Date(session.expires_at * 1000).toISOString();
+          writeSessionStore('erom_session_expires_at', state.sessionExpiresAt);
+        }
+        return { ok: true, token: session.access_token };
+      } catch (err) {
+        if (isDatabaseConnectionError(err)) {
+          authHooks.onDatabaseError(err.message);
+          return { ok: false, error: err.message, isDbError: true };
+        }
+        await onLogout(true);
+        return { ok: false, error: 'Sesi tidak sah. Sila log masuk semula.' };
+      }
+    }
+  }
+
+  const token = getSessionToken();
+  const expiresAtRaw = state.sessionExpiresAt || readSessionStore('erom_session_expires_at');
+  const isExpired = expiresAtRaw ? Date.parse(expiresAtRaw) <= Date.now() : false;
+
+  if (!token || isExpired) {
+    await onLogout(true);
+    return { ok: false, error: 'Sesi tamat tempoh. Sila log masuk semula.' };
+  }
+
+  return { ok: true, token };
+}
+
+export async function handleInvalidSessionError(errorMessage) {
+  const msg = String(errorMessage || '').toLowerCase();
+  if (
+    msg.includes('sesi tidak sah') ||
+    msg.includes('tamat tempoh') ||
+    msg.includes('akses pentadbir tidak sah')
+  ) {
+    await onLogout(true);
+    return true;
+  }
+  return false;
+}
+
 export function isDatabaseConnectionError(err) {
   if (!err) return false;
   const status = Number(err.status || err.statusCode || 0);
@@ -382,7 +452,7 @@ export async function restoreSession() {
   if (saved && savedToken) {
     try {
       const parsedUser = JSON.parse(saved);
-      if (isLegacyBlockedEmail(parsedUser.email) || parsedUser.role === 'SUPER ADMIN') {
+      if (isLegacyBlockedEmail(parsedUser.email)) {
         await onLogout(true);
         return;
       }

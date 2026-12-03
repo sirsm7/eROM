@@ -29,7 +29,8 @@ import {
 } from './ui-modal.js';
 import {
   state,
-  getSessionToken,
+  ensureValidSessionToken,
+  handleInvalidSessionError,
   isDatabaseConnectionError
 } from './auth-session.js';
 
@@ -594,6 +595,15 @@ export async function onBook() {
   modalLoading('Menghantar tempahan...');
 
   try {
+    const sessionCheck = await ensureValidSessionToken();
+    if (!sessionCheck.ok) {
+      modalClose();
+      if (!sessionCheck.isDbError) {
+        await modalAlert('Gagal', sessionCheck.error || 'Sesi tidak sah. Sila log masuk semula.');
+      }
+      return;
+    }
+
     let res;
     if (state.rangeMode) {
       res = await client.rpc('fn_create_booking_range_secure_v2', {
@@ -606,7 +616,7 @@ export async function onBook() {
         p_note: inputs.note,
         p_sektor: inputs.sektor,
         p_nama: inputs.nama,
-        p_session_token: getSessionToken()
+        p_session_token: sessionCheck.token
       });
     } else {
       res = await client.rpc('fn_create_booking_secure_v2', {
@@ -618,7 +628,7 @@ export async function onBook() {
         p_note: inputs.note,
         p_sektor: inputs.sektor,
         p_nama: inputs.nama,
-        p_session_token: getSessionToken()
+        p_session_token: sessionCheck.token
       });
     }
 
@@ -640,7 +650,9 @@ export async function onBook() {
       await calendarHooks.onBookingMutated();
       if (noteEl) noteEl.value = '';
     } else {
-      await modalAlert('Gagal', (res.data && res.data.error) || (res.error && res.error.message) || 'Ralat tidak diketahui');
+      const errMsg = (res.data && res.data.error) || (res.error && res.error.message) || 'Ralat tidak diketahui';
+      await handleInvalidSessionError(errMsg);
+      await modalAlert('Gagal', errMsg);
     }
   } catch (e) {
     modalClose();
