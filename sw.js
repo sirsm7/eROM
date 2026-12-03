@@ -1,14 +1,19 @@
-const CACHE_NAME = 'erom-ag-v18';
+const CACHE_NAME = 'erom-ag-v19';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
   './assets/css/style.css?v=20261117',
-  './assets/js/app.js?v=20261117',
+  './assets/js/app.js?v=20261203',
+  './assets/js/modules/ui-modal.js',
+  './assets/js/modules/auth-session.js',
+  './assets/js/modules/booking-calendar.js',
+  './assets/js/modules/overview-mybookings.js',
+  './assets/js/modules/admin-panel.js',
   './assets/img/logo-kpm.png',
   './config.js?v=20261113',
   './idb-cache.js',
   './realtime.js',
-  './migration.js?v=20261113',
+  './migration.js',
   './manifest.json'
 ];
 
