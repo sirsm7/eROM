@@ -1,4 +1,22 @@
-const CACHE_NAME = 'erom-ag-v19';
+const CACHE_NAME = 'erom-ag-v20';
+
+function hasValidAssetMime(pathname, response) {
+  if (!response) return false;
+  const cleanPath = String(pathname || '').split('?')[0].toLowerCase();
+  const contentType = String(response.headers.get('Content-Type') || '').toLowerCase();
+
+  if (cleanPath.endsWith('.js')) {
+    return contentType.includes('javascript');
+  }
+  if (cleanPath.endsWith('.css')) {
+    return contentType.includes('text/css');
+  }
+  if (cleanPath.endsWith('.json')) {
+    return contentType.includes('application/json') || contentType.includes('manifest+json');
+  }
+  return true;
+}
+
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -25,7 +43,7 @@ self.addEventListener('install', (event) => {
         ASSETS_TO_CACHE.map((assetUrl) => {
           const freshRequest = new Request(assetUrl, { cache: 'reload' });
           return fetch(freshRequest).then((response) => {
-            if (!response || response.status !== 200) {
+            if (!response || response.status !== 200 || !hasValidAssetMime(assetUrl, response)) {
               throw new Error(`Failed to precache asset: ${assetUrl}`);
             }
             return cache.put(assetUrl, response);
@@ -72,11 +90,27 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(event.request)
       .then((networkResponse) => {
+        if (networkResponse && networkResponse.status === 200 && !hasValidAssetMime(url.pathname, networkResponse)) {
+          caches
+            .open(CACHE_NAME)
+            .then((cache) => cache.delete(event.request))
+            .catch(() => {});
+          return new Response('Invalid MIME type for asset', {
+            status: 502,
+            statusText: 'Bad Gateway',
+            headers: {
+              'Content-Type': 'text/plain; charset=utf-8',
+              'Cache-Control': 'no-store'
+            }
+          });
+        }
+
         const cacheControl = networkResponse.headers.get('Cache-Control') || '';
         const shouldCache =
           networkResponse &&
           networkResponse.status === 200 &&
           networkResponse.type === 'basic' &&
+          hasValidAssetMime(url.pathname, networkResponse) &&
           !cacheControl.toLowerCase().includes('no-store');
 
         if (shouldCache) {
@@ -92,8 +126,14 @@ self.addEventListener('fetch', (event) => {
       })
       .catch(async () => {
         const cachedResponse = await caches.match(event.request);
-        if (cachedResponse) {
+        if (cachedResponse && hasValidAssetMime(url.pathname, cachedResponse)) {
           return cachedResponse;
+        }
+        if (cachedResponse) {
+          caches
+            .open(CACHE_NAME)
+            .then((cache) => cache.delete(event.request))
+            .catch(() => {});
         }
         if (event.request.mode === 'navigate') {
           const fallbackResponse = await caches.match('./index.html');
