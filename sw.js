@@ -1,4 +1,4 @@
-const CACHE_NAME = 'erom-ag-v20';
+const CACHE_NAME = 'erom-ag-v21';
 
 function hasValidAssetMime(pathname, response) {
   if (!response) return false;
@@ -21,7 +21,7 @@ const ASSETS_TO_CACHE = [
   './',
   './index.html',
   './assets/css/style.css?v=20261117',
-  './assets/js/app.js?v=20261203',
+  './assets/js/app.js?v=20261204',
   './assets/js/modules/ui-modal.js',
   './assets/js/modules/auth-session.js',
   './assets/js/modules/booking-calendar.js',

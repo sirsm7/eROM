@@ -32,9 +32,37 @@ import {
 } from './overview-mybookings.js';
 
 export const adminState = {
+  users: [],
   bookings: [],
   searchData: []
 };
+
+const PRIORITY_SEKTOR = 'pengurusan tertinggi';
+
+function normalizeSektorKey(sektor) {
+  return String(sektor || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function sortUsersBySektorAndName(users) {
+  return [...users].sort((a, b) => {
+    const sekA = String(a && a.sektor ? a.sektor : '').trim();
+    const sekB = String(b && b.sektor ? b.sektor : '').trim();
+    const normA = normalizeSektorKey(sekA);
+    const normB = normalizeSektorKey(sekB);
+    const isTopA = normA === PRIORITY_SEKTOR || normA.startsWith(PRIORITY_SEKTOR);
+    const isTopB = normB === PRIORITY_SEKTOR || normB.startsWith(PRIORITY_SEKTOR);
+
+    if (isTopA && !isTopB) return -1;
+    if (!isTopA && isTopB) return 1;
+
+    const sekCmp = sekA.localeCompare(sekB, 'ms', { sensitivity: 'base' });
+    if (sekCmp !== 0) return sekCmp;
+
+    const namaA = String(a && a.nama ? a.nama : '').trim();
+    const namaB = String(b && b.nama ? b.nama : '').trim();
+    return namaA.localeCompare(namaB, 'ms', { sensitivity: 'base' });
+  });
+}
 
 let adminHooks = {
   getClient: () => null,
@@ -347,6 +375,9 @@ export async function loadAdminUserList() {
     clearElementChildren(tbody);
 
     if (error || !data || !data.ok) {
+      adminState.users = [];
+      const countEl = $('adminUserCountLabel');
+      if (countEl) countEl.textContent = '';
       const tr = document.createElement('tr');
       const td = document.createElement('td');
       td.colSpan = 4;
@@ -357,72 +388,267 @@ export async function loadAdminUserList() {
       return;
     }
 
-    const users = data.data;
-
-    if (!users || users.length === 0) {
-      const tr = document.createElement('tr');
-      const td = document.createElement('td');
-      td.colSpan = 4;
-      td.style.cssText = 'text-align:center;padding:15px';
-      td.textContent = 'Tiada pengguna ditemui.';
-      tr.appendChild(td);
-      tbody.appendChild(tr);
-      return;
-    }
-
-    const docFrag = document.createDocumentFragment();
-
-    users.forEach((u) => {
-      const tr = document.createElement('tr');
-      tr.style.borderBottom = '1px solid #f1f5f9';
-
-      const tdNama = document.createElement('td');
-      tdNama.style.padding = '10px';
-      tdNama.textContent = u.nama;
-      tr.appendChild(tdNama);
-
-      const tdSektor = document.createElement('td');
-      tdSektor.style.padding = '10px';
-      tdSektor.textContent = u.sektor;
-      tr.appendChild(tdSektor);
-
-      const tdEmail = document.createElement('td');
-      tdEmail.style.padding = '10px';
-      tdEmail.textContent = u.email;
-      tr.appendChild(tdEmail);
-
-      const tdAction = document.createElement('td');
-      tdAction.style.cssText = 'padding:10px; text-align:center; white-space:nowrap;';
-
-      const btnReset = document.createElement('button');
-      btnReset.type = 'button';
-      btnReset.className = 'btn-reset';
-      btnReset.dataset.id = u.id;
-      btnReset.dataset.email = u.email;
-      btnReset.textContent = 'Reset';
-      btnReset.onclick = () => adminResetPassword(btnReset.dataset.id, btnReset.dataset.email);
-      tdAction.appendChild(btnReset);
-
-      const btnDel = document.createElement('button');
-      btnDel.type = 'button';
-      btnDel.className = 'btn-reset btn-delete-user';
-      btnDel.dataset.id = u.id;
-      btnDel.dataset.email = u.email;
-      btnDel.textContent = 'Buang';
-      btnDel.style.cssText = 'color:var(--bad); border-color:var(--bad); margin-left:5px;';
-      btnDel.onclick = () => adminDeleteUser(btnDel.dataset.id, btnDel.dataset.email);
-      tdAction.appendChild(btnDel);
-
-      tr.appendChild(tdAction);
-      docFrag.appendChild(tr);
-    });
-
-    tbody.appendChild(docFrag);
+    const rawUsers = Array.isArray(data.data) ? data.data : [];
+    adminState.users = sortUsersBySektorAndName(rawUsers);
+    renderAdminUserTable();
   } catch (err) {
     if (controller.signal.aborted) return;
     if (isDatabaseConnectionError(err)) {
       adminHooks.onDatabaseError(err.message);
     }
+  }
+}
+
+export function filterAdminUserList() {
+  if (state.isDatabaseUnavailable) return;
+  renderAdminUserTable();
+}
+
+export function renderAdminUserTable() {
+  const tbody = $('adminUserListBody');
+  if (!tbody) return;
+
+  clearElementChildren(tbody);
+
+  const searchInput = $('adminUserSearchInput');
+  const keyword = searchInput ? String(searchInput.value || '').trim().toLowerCase() : '';
+  const allUsers = Array.isArray(adminState.users) ? adminState.users : [];
+
+  const filteredUsers = keyword
+    ? allUsers.filter((u) => {
+        const nama = String(u && u.nama ? u.nama : '').toLowerCase();
+        const sektor = String(u && u.sektor ? u.sektor : '').toLowerCase();
+        const email = String(u && u.email ? u.email : '').toLowerCase();
+        return nama.includes(keyword) || sektor.includes(keyword) || email.includes(keyword);
+      })
+    : allUsers;
+
+  const countEl = $('adminUserCountLabel');
+  if (countEl) {
+    if (allUsers.length === 0) {
+      countEl.textContent = '0 pegawai';
+    } else if (keyword) {
+      countEl.textContent = `Menunjukkan ${filteredUsers.length} daripada ${allUsers.length} pegawai`;
+    } else {
+      countEl.textContent = `Jumlah: ${allUsers.length} pegawai`;
+    }
+  }
+
+  if (allUsers.length === 0) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 4;
+    td.style.cssText = 'text-align:center;padding:15px';
+    td.textContent = 'Tiada pengguna ditemui.';
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    return;
+  }
+
+  if (filteredUsers.length === 0) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 4;
+    td.style.cssText = 'text-align:center;padding:15px';
+    td.textContent = 'Tiada pegawai sepadan dengan carian.';
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    return;
+  }
+
+  const docFrag = document.createDocumentFragment();
+
+  filteredUsers.forEach((u) => {
+    const tr = document.createElement('tr');
+    tr.style.borderBottom = '1px solid #f1f5f9';
+
+    const tdNama = document.createElement('td');
+    tdNama.style.padding = '10px';
+    tdNama.textContent = u.nama;
+    tr.appendChild(tdNama);
+
+    const tdSektor = document.createElement('td');
+    tdSektor.style.padding = '10px';
+    const normSektor = normalizeSektorKey(u.sektor);
+    if (normSektor === PRIORITY_SEKTOR || normSektor.startsWith(PRIORITY_SEKTOR)) {
+      tdSektor.style.fontWeight = '600';
+    }
+    tdSektor.textContent = u.sektor;
+    tr.appendChild(tdSektor);
+
+    const tdEmail = document.createElement('td');
+    tdEmail.style.padding = '10px';
+    tdEmail.textContent = u.email;
+    tr.appendChild(tdEmail);
+
+    const tdAction = document.createElement('td');
+    tdAction.style.cssText = 'padding:10px; text-align:center; white-space:nowrap;';
+
+    const btnEdit = document.createElement('button');
+    btnEdit.type = 'button';
+    btnEdit.className = 'btn-reset btn-edit-user';
+    btnEdit.dataset.id = u.id;
+    btnEdit.textContent = 'Edit';
+    btnEdit.style.cssText = 'color:var(--primary); border-color:var(--primary);';
+    btnEdit.onclick = () => adminEditUser(u);
+    tdAction.appendChild(btnEdit);
+
+    const btnReset = document.createElement('button');
+    btnReset.type = 'button';
+    btnReset.className = 'btn-reset';
+    btnReset.dataset.id = u.id;
+    btnReset.dataset.email = u.email;
+    btnReset.textContent = 'Reset';
+    btnReset.style.marginLeft = '5px';
+    btnReset.onclick = () => adminResetPassword(btnReset.dataset.id, btnReset.dataset.email);
+    tdAction.appendChild(btnReset);
+
+    const btnDel = document.createElement('button');
+    btnDel.type = 'button';
+    btnDel.className = 'btn-reset btn-delete-user';
+    btnDel.dataset.id = u.id;
+    btnDel.dataset.email = u.email;
+    btnDel.textContent = 'Buang';
+    btnDel.style.cssText = 'color:var(--bad); border-color:var(--bad); margin-left:5px;';
+    btnDel.onclick = () => adminDeleteUser(btnDel.dataset.id, btnDel.dataset.email);
+    tdAction.appendChild(btnDel);
+
+    tr.appendChild(tdAction);
+    docFrag.appendChild(tr);
+  });
+
+  tbody.appendChild(docFrag);
+}
+
+export async function adminEditUser(userRecord) {
+  if (state.isDatabaseUnavailable || !userRecord) return;
+
+  const authCheck = await ensureAdminAccess();
+  if (!authCheck.ok) {
+    return modalAlert('Akses Ditolak', authCheck.error);
+  }
+
+  const formValues = await modalForm(
+    'Edit Maklumat Pegawai',
+    [
+      {
+        name: 'nama',
+        type: 'text',
+        label: 'Nama Penuh',
+        value: userRecord.nama || '',
+        placeholder: 'Contoh: Ahmad bin Ali',
+        required: true,
+        errorMessage: 'Sila masukkan nama penuh pegawai.'
+      },
+      {
+        name: 'sektor',
+        type: 'text',
+        label: 'Sektor / Unit',
+        value: userRecord.sektor || '',
+        placeholder: 'Contoh: Pengurusan Tertinggi',
+        required: true,
+        errorMessage: 'Sila masukkan sektor atau unit pegawai.'
+      },
+      {
+        name: 'email',
+        type: 'email',
+        label: 'Emel Rasmi (ID Log Masuk)',
+        value: userRecord.email || '',
+        placeholder: 'Contoh: ahmad@moe.gov.my',
+        required: true,
+        errorMessage: 'Sila masukkan emel rasmi pegawai.'
+      }
+    ],
+    'Simpan Perubahan',
+    'Batal'
+  );
+
+  if (!formValues || state.isDatabaseUnavailable) return;
+
+  const newNama = String(formValues.nama || '').trim();
+  const newSektor = String(formValues.sektor || '').trim();
+  const newEmail = String(formValues.email || '').trim().toLowerCase();
+  const oldNama = String(userRecord.nama || '').trim();
+  const oldSektor = String(userRecord.sektor || '').trim();
+  const oldEmail = String(userRecord.email || '').trim().toLowerCase();
+
+  if (newNama === oldNama && newSektor === oldSektor && newEmail === oldEmail) {
+    toastOk('Tiada perubahan dikesan.');
+    return;
+  }
+
+  const isConfirmed = await modalConfirm(
+    'Sahkan Kemaskini Pegawai?',
+    `Simpan perubahan maklumat bagi ${oldNama} (${oldEmail})?`,
+    'Ya, Simpan'
+  );
+
+  if (!isConfirmed || state.isDatabaseUnavailable) return;
+
+  const client = adminHooks.getClient();
+  if (!client) {
+    adminHooks.onDatabaseError('Perkhidmatan pangkalan data tidak tersedia.');
+    return;
+  }
+
+  modalLoading('Mengemaskini maklumat pegawai...');
+
+  try {
+    const { data, error } = await client.rpc('fn_admin_update_user_v2', {
+      p_admin_email: authCheck.email,
+      p_session_token: authCheck.token,
+      p_target_id: userRecord.id,
+      p_new_name: newNama,
+      p_new_sektor: newSektor,
+      p_new_email: newEmail
+    });
+
+    modalClose();
+
+    if (error && isDatabaseConnectionError(error)) {
+      adminHooks.onDatabaseError(error.message);
+      return;
+    }
+
+    if (data && data.ok) {
+      if (
+        state.user &&
+        (String(state.user.id) === String(userRecord.id) ||
+          String(state.user.email || '').trim().toLowerCase() === oldEmail)
+      ) {
+        state.user.nama = newNama;
+        state.user.sektor = newSektor;
+        state.user.email = newEmail;
+        const userDisplayName = $('userDisplayName');
+        if (userDisplayName && newNama) {
+          userDisplayName.textContent = newNama.split(' ')[0];
+        }
+        try {
+          if (typeof window !== 'undefined' && window.sessionStorage) {
+            window.sessionStorage.setItem('erom_user', JSON.stringify(state.user));
+          }
+        } catch {}
+      }
+
+      await Promise.all([
+        deleteCacheByPrefix('cal_'),
+        deleteCacheByPrefix('ov_'),
+        deleteCacheByPrefix('my_')
+      ]).catch(() => {});
+
+      toastOk('Maklumat pegawai berjaya dikemaskini.');
+      await loadAdminUserList();
+      await adminHooks.onSyncAllViews();
+    } else {
+      await modalAlert('Gagal', (data && data.error) || (error && error.message) || 'Ralat semasa mengemaskini maklumat pegawai');
+    }
+  } catch (err) {
+    modalClose();
+    if (isDatabaseConnectionError(err)) {
+      adminHooks.onDatabaseError(err.message);
+      return;
+    }
+    await modalAlert('Gagal', (err && err.message) || 'Ralat semasa mengemaskini maklumat pegawai');
   }
 }
 

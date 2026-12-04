@@ -310,6 +310,15 @@
                 <button class="btn secondary" id="adminRefreshUsers" type="button" style="padding:6px 12px; font-size:0.8rem;">Muat Semula</button>
               </div>
             </div>
+            <div class="row" style="margin-bottom:12px; align-items:center; gap:10px;">
+              <div class="min-w-0" style="flex:1; min-width:220px;">
+                <input id="adminUserSearchInput" type="text" placeholder="Cari nama, sektor atau emel pegawai..." aria-label="Cari pegawai" style="width:100%;">
+              </div>
+              <div>
+                <button class="btn ghost" id="btnClearAdminUserSearch" type="button">Kosongkan</button>
+              </div>
+              <div class="small" id="adminUserCountLabel" style="font-weight:600; color:var(--muted);"></div>
+            </div>
             <div class="scrollable-table overflow-x-auto">
               <table>
                 <thead>
@@ -441,6 +450,6 @@
     </section>
   </main>
 
-  <script type="module" src="./assets/js/app.js?v=20261203"></script>
+  <script type="module" src="./assets/js/app.js?v=20261204"></script>
 </body>
 </html>

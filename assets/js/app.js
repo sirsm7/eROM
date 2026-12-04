@@ -62,7 +62,8 @@ import {
   executeAdminSearch,
   renderAdminSearchTable,
   handleAdminExportJson,
-  handleAdminImportJson
+  handleAdminImportJson,
+  filterAdminUserList
 } from "./modules/admin-panel.js";
 
 const DB_CONNECT_TIMEOUT_MS = 8000;
@@ -99,8 +100,13 @@ function registerModuleHooks() {
     onSessionCleared: async () => {
       abortAdminOperations();
       abortMigrationOperations();
+      adminState.users = [];
       adminState.bookings = [];
       adminState.searchData = [];
+      const adminUserSearchInput = $('adminUserSearchInput');
+      if (adminUserSearchInput) adminUserSearchInput.value = '';
+      const adminUserCountLabel = $('adminUserCountLabel');
+      if (adminUserCountLabel) adminUserCountLabel.textContent = '';
       ov.filterUser = '';
       toggleBookingForm(false);
       if (ov.view === 'table') {
@@ -698,6 +704,24 @@ function setupUI() {
   const adminRefreshUsers = $('adminRefreshUsers');
   if (adminRefreshUsers) adminRefreshUsers.addEventListener('click', loadAdminUserList);
 
+  const adminUserSearchInput = $('adminUserSearchInput');
+  if (adminUserSearchInput) {
+    adminUserSearchInput.addEventListener('input', filterAdminUserList);
+  }
+
+  const btnClearAdminUserSearch = $('btnClearAdminUserSearch');
+  if (btnClearAdminUserSearch) {
+    btnClearAdminUserSearch.addEventListener('click', () => {
+      if (state.isDatabaseUnavailable) return;
+      const searchEl = $('adminUserSearchInput');
+      if (searchEl) {
+        searchEl.value = '';
+        searchEl.focus();
+      }
+      filterAdminUserList();
+    });
+  }
+
   const btnAdminLoad = $('btnAdminLoad');
   if (btnAdminLoad) btnAdminLoad.addEventListener('click', loadAdminBookingList);
 
@@ -759,7 +783,14 @@ function resetUI() {
   clearElementChildren($('adminList'));
   adminState.bookings = [];
 
+  const adminUserSearchInput = $('adminUserSearchInput');
+  if (adminUserSearchInput) adminUserSearchInput.value = '';
+  filterAdminUserList();
+
   if (!isAdminUser()) {
+    adminState.users = [];
+    const adminUserCountLabel = $('adminUserCountLabel');
+    if (adminUserCountLabel) adminUserCountLabel.textContent = '';
     const adminLoginBox = $('adminLoginBox');
     if (adminLoginBox) adminLoginBox.style.display = 'block';
     const adminPanel = $('adminPanel');
